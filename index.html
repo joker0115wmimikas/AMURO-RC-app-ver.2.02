@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  
+  <title>安室RC 総合管理ポータル</title>
+  
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.292.0"
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <style>
+    body { font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', Meiryo, sans-serif; background-color: #f8fafc; }
+    
+    /* 印刷用の強力なCSS設定（ズレ防止） */
+    @media print {
+      body * { visibility: hidden; }
+      #print-root, #print-root * { visibility: visible; }
+      #print-root { 
+        position: absolute; 
+        left: 0; 
+        top: 0; 
+        width: 210mm !important; 
+        height: 297mm !important; 
+        margin: 0; 
+        padding: 10mm 15mm !important; 
+        background: white; 
+        color: black; 
+        box-sizing: border-box !important;
+      }
+      @page { size: A4 portrait; margin: 0; }
+      .no-print { display: none !important; }
+      table { border-collapse: collapse; width: 100%; table-layout: fixed; word-wrap: break-word; }
+      th, td { border: 1.5px solid black !important; padding: 6px; }
+      .print-bg-gray { background-color: #e5e7eb !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+    
+    .loader { border: 4px solid #f3f3f3; border-top: 4px solid #3b82f6; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel" data-type="module">
+    import React, { useState, useEffect, useMemo } from 'react';
+    import { createRoot } from 'react-dom/client';
+    
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+    import { getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, writeBatch, setDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+    
+    import { 
+      Users, Lock, UserPlus, Banknote, Trophy, ChevronRight, ChevronUp, ChevronDown, Filter, ArrowUpDown,
+      FileText, LogOut, CheckCircle2, Home, Settings, 
+      Trash2, Download, Camera, Printer, X, GraduationCap, CalendarDays, AlertTriangle
+    } from 'lucide-react';
+
+    const envConfigStr = typeof __firebase_config !== 'undefined' ? __firebase_config : '{}';
+    const envConfig = JSON.parse(envConfigStr);
+    const isCanvasEnv = Object.keys(envConfig).length > 0;
+    const currentAppId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    
+    // =========================================================================
+    // ★ ご自身の Firebase Config ★
+    // =========================================================================
+    const manualConfig = {
+      apiKey: "AIzaSyDz9kn5I_TOT9_YmFJk4BaOyMUmkCnwuh8",
+      authDomain: "amuro-rc-app.firebaseapp.com",
+      projectId: "amuro-rc-app",
+      storageBucket: "amuro-rc-app.firebasestorage.app",
+      messagingSenderId: "194028750411",
+      appId: "1:194028750411:web:5cce3ff1bd5b0995582fce"
+    };
+    
+    const firebaseConfig = isCanvasEnv ? envConfig : manualConfig;
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const auth = getAuth(app);
+    
+    const getColRef = (colName) => isCanvasEnv ? collection(db, 'artifacts', currentAppId, 'public', 'data', colName) : collection(db, colName);
+    const getDocRef = (colName, docId) => isCanvasEnv ? doc(db, 'artifacts', currentAppId, 'public', 'data', colName, docId) : doc(db, colName, docId);
+    
+    const safeGetStorage = (key) => { try { return localStorage.getItem(key) || ''; } catch(e) { return ''; } };
+    const safeSetStorage = (key, val) => { try { localStorage.setItem(key, val); } catch(e) { } };
+    
+    const GRADES = ['1年','2年','3年','4年','5年','6年','中学1年(OB/OG)','中学2年(OB/OG)','中学3年(OB/OG)','高校生以上(OB/OG)'];
+    const ADMIN_PIN = "1049";
+
+    function App() {
+      const [view, setView] = useState('portal');
+      const [procedureType, setProcedureType] = useState('new');
+      const [adminName, setAdminName] = useState('');
+      
+      const [members, setMembers] = useState([]);
+      const [entries, setEntries] = useState([]);
+      const [tournaments, setTournaments] = useState([]);
+      const [officers, setOfficers] = useState(["久保", "桝本", "山道", "岩﨑", "加藤"]);
+      const [apiKey, setApiKey] = useState(() => safeGetStorage('amuro_gemini_key'));
+      
+      const [loading, setLoading] = useState(true);
+      const [user, setUser] = useState(null);
+      const [printMember, setPrintMember] = useState(null);
+
+      useEffect(() => {
+        const forceUnlock = setTimeout(() => { setLoading(false); }, 5000);
+        const initAuth = async () => {
+          try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          } catch(e) { 
+            console.error("Firebase Auth Warning:", e); 
+          }
+        };
+        initAuth();
+        
+        const unsubscribe = onAuthStateChanged(auth, setUser);
+        return () => { clearTimeout(forceUnlock); unsubscribe(); };
+      }, []);
+
+      useEffect(() => {
+        if (!user) return;
+
+        const to = setTimeout(() => setLoading(false), 2000); 
+        
+        const unsubMembers = onSnapshot(getColRef('members'), (snap) => {
+          setMembers(snap.docs.map(d => {
+            const data = d.data();
+            return { ...data, id: d.id }; 
+          }));
+          setLoading(false); clearTimeout(to);
+        }, err => { console.error("DB Error:", err); setLoading(false); });
+        
+        const unsubEntries = onSnapshot(getColRef('entries'), s => setEntries(s.docs.map(d => ({ ...d.data(), id: d.id }))), e => console.warn(e));
+        const unsubTournaments = onSnapshot(getColRef('tournaments'), s => setTournaments(s.docs.map(d => ({ ...d.data(), id: d.id }))), e => console.warn(e));
+        const unsubOfficers = onSnapshot(getDocRef('settings', 'officers'), d => { if(d.exists()) setOfficers(d.data().names); }, e => console.warn(e));
+        
+        return () => { unsubMembers(); unsubEntries(); unsubTournaments(); unsubOfficers(); clearTimeout(to); };
+      }, [user]);
+
+      const handleSaveMember = async (data, isNew) => {
+        try {
+          const { id, ...saveData } = data; 
+          if (isNew) {
+            await addDoc(getColRef('members'), { ...saveData, createdAt: Date.now() });
+          } else {
+            if (!id) throw new Error("対象者のIDが見つかりません。画面を再読み込みしてください。");
+            await updateDoc(getDocRef('members', id), { ...saveData, updatedAt: Date.now() });
+          }
+        } catch (error) {
+          console.error("保存エラー:", error);
+          throw error; 
+        }
+      };
+
+      if (loading) return (
+        <div className="min-h-screen flex flex-col items-center justify-center bg-white">
+          <div className="loader mb-4"></div>
+          <p className="font-bold text-slate-600">安室RC 起動中...</p>
+        </div>
+      );
+
+      return (
+        <div className="min-h-screen flex flex-col relative">
+          <header className="bg-slate-800 text-white p-4 shadow-md sticky top-0 z-40 no-print">
+            <div className="max-w-5xl mx-auto flex justify-between items-center">
+              <div className="flex items-center space-x-2 cursor-pointer" onClick={() => setView('portal')}>
+                <Home className="text-blue-400" size={20} />
+                <h1 className="text-xl font-bold tracking-widest flex items-end">
+                  安室RC ポータル <span className="text-[10px] font-normal text-blue-300 ml-2 mb-1 tracking-normal">v1.5</span>
+                </h1>
+              </div>
+              <div className="flex items-center space-x-3">
+                {adminName && <span className="text-blue-300 font-bold text-sm hidden sm:inline">{adminName} 役員</span>}
+                <button onClick={() => adminName ? setView('admin') : setView('pin')} className="bg-slate-700 px-3 py-1.5 rounded flex items-center text-sm font-bold shadow hover:bg-slate-600">
+                  <Lock size={14} className="mr-2" />役員専用
+                </button>
+              </div>
+            </div>
+          </header>
+          <main className="max-w-5xl mx-auto w-full p-4 py-8 flex-grow">
+            {view === 'portal' && <PortalMenu setView={setView} setType={setProcedureType} />}
+            {view === 'pin' && <PinInput onSuccess={() => setView('adminAuth')} />}
+            {view === 'adminAuth' && <AdminAuthSelect officers={officers} onSelect={(name) => { setAdminName(name); setView('admin'); }} />}
+            {view === 'entry' && <EntryForm members={members.filter(m=>m.isActive)} tournaments={tournaments} setView={setView} />}
+            {view === 'procedure' && <ProcedureForm type={procedureType} members={members} onSave={handleSaveMember} setView={setView} />}
+            {view === 'admin' && (
+              <AdminDashboard 
+                db={db} members={members} entries={entries} tournaments={tournaments} 
+                officers={officers} adminName={adminName} apiKey={apiKey} setApiKey={setApiKey}
+                onLogout={() => { setAdminName(''); setView('portal'); }} onPrint={setPrintMember}
+              />
+            )}
+          </main>
+          {printMember && <PrintTemplate member={printMember} onClose={() => setPrintMember(null)} />}
+        </div>
+      );
+    }
+
+    function PortalMenu({ setView, setType }) {
+      return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 animate-in fade-in">
+          <button onClick={() => { setType('new'); setView('procedure'); }} className="bg-white p-8 rounded-3xl shadow-sm border-b-4 border-emerald-500 text-left hover:shadow-md transition-all">
+            <div className="bg-emerald-100 p-4 rounded-2xl text-emerald-600 mb-4 w-fit"><UserPlus size={32} /></div>
+            <h3 className="font-bold text-xl text-slate-800">新規入会 申請</h3>
+            <p className="text-sm text-slate-400 mt-2">新しくクラブに参加される方はこちら</p>
+          </button>
+          <button onClick={() => { setType('update'); setView('procedure'); }} className="bg-white p-8 rounded-3xl shadow-sm border-b-4 border-blue-500 text-left hover:shadow-md transition-all">
+            <div className="bg-blue-100 p-4 rounded-2xl text-blue-600 mb-4 w-fit"><FileText size={32} /></div>
+            <h3 className="font-bold text-xl text-slate-800">継続更新 申請</h3>
+            <p className="text-sm text-slate-400 mt-2">次年度も継続して活動される方はこちら</p>
+          </button>
+          <button onClick={() => { setType('leave'); setView('procedure'); }} className="bg-white p-8 rounded-3xl shadow-sm border-b-4 border-rose-500 text-left hover:shadow-md transition-all">
+            <div className="bg-rose-100 p-4 rounded-2xl text-rose-600 mb-4 w-fit"><LogOut size={32} /></div>
+            <h3 className="font-bold text-xl text-slate-800">退会 申請</h3>
+            <p className="text-sm text-slate-400 mt-2">活動を終了される方の手続きはこちら</p>
+          </button>
+          <button onClick={() => setView('entry')} className="bg-white p-8 rounded-3xl shadow-sm border-b-4 border-amber-500 text-left hover:shadow-md transition-all">
+            <div className="bg-amber-100 p-4 rounded-2xl text-amber-600 mb-4 w-fit"><CalendarDays size={32} /></div>
+            <h3 className="font-bold text-xl text-slate-800">大会・イベント参加</h3>
+            <p className="text-sm text-slate-400 mt-2">各大会や合宿等の出場申し込みはこちら</p>
+          </button>
+        </div>
+      );
+    }
+
+    function ProcedureForm({ type, members, onSave, setView }) {
+      const isLeave = type === 'leave';
+      const [mid, setMid] = useState('');
+      const [done, setDone] = useState(false);
+      const [errorMsg, setErrorMsg] = useState(''); 
+      
+      const [f, setF] = useState({
+        name: '', kana: '', eventType: '', birthDate: '', age: '',
+        schoolName: '', grade: '1年', gender: '男',
+        parentFatherName: '', parentFatherEmail: '', parentFatherPhone: '',
+        parentMotherName: '', parentMotherEmail: '', parentMotherPhone: '',
+        postalCode: '', address: '', homePhone: '', fax: '',
+        health: '', bloodType: '', height: '',
+        notes: '', requests: '', goals: '', insurance: '子供 (A1 AW)', leaveReason: ''
+      });
+
+      useEffect(() => { 
+        if(mid) { 
+          const m = members.find(x=>x.id===mid); 
+          if(m) setF(prev => ({...prev, ...m})); 
+        } 
+      }, [mid, members]);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        setErrorMsg('');
+
+        if (type !== 'new' && !mid) {
+           setErrorMsg("対象者を選択してください。");
+           return;
+        }
+
+        if (!isLeave) {
+          if (!f.parentFatherName && !f.parentMotherName) {
+            setErrorMsg("保護者の氏名を少なくとも1名分入力してください。");
+            return;
+          }
+          if (!f.parentFatherPhone && !f.parentMotherPhone) {
+            setErrorMsg("保護者の携帯電話番号を少なくとも1名分入力してください。");
+            return;
+          }
+          if (!f.parentFatherEmail && !f.parentMotherEmail) {
+            setErrorMsg("保護者のメールアドレスを少なくとも1名分入力してください。");
+            return;
+          }
+        }
+
+        const data = isLeave 
+          ? { id: mid, isActive: false, status: 'leaved', leaveReason: f.leaveReason, approvedBy: null } 
+          : { id: mid, ...f, isActive: true, status: type, approvedBy: null };
+        
+        try {
+          await onSave(data, type === 'new');
+          setDone(true);
+        } catch (err) {
+          setErrorMsg(`送信に失敗しました。\n【エラー原因】\n${err.message}`);
+        }
+      };
+
+      if (done) return (
+        <div className="max-w-md mx-auto p-12 bg-white rounded-3xl shadow-lg border text-center animate-in zoom-in">
+          <CheckCircle2 className="mx-auto text-blue-500 w-20 h-20 mb-6" />
+          <h2 className="text-2xl font-bold mb-4">申請完了</h2>
+          <p className="text-slate-500 mb-8">送信されました。役員が確認いたします。</p>
+          <button onClick={() => setView('portal')} className="w-full bg-slate-800 text-white font-bold py-4 rounded-2xl">ポータルへ戻る</button>
+        </div>
+      );
+
+      return (
+        <div className="max-w-2xl mx-auto space-y-6">
+          <div className="flex items-center justify-between">
+            <h2 className="text-2xl font-bold flex items-center"><FileText className="text-blue-500 mr-3" />{type==='new'?'新規入会':type==='update'?'継続更新':'退会'} 申請書</h2>
+            <button onClick={() => setView('portal')} className="text-sm text-slate-500 bg-white px-4 py-2 rounded-xl border shadow-sm">戻る</button>
+          </div>
+          
+          <form onSubmit={handleSubmit} className="bg-white rounded-3xl shadow-sm border border-t-8 border-t-blue-500 p-8 space-y-8">
+            
+            {errorMsg && (
+              <div className="bg-rose-100 border border-rose-300 text-rose-700 p-4 rounded-xl font-bold animate-in fade-in whitespace-pre-wrap">
+                {errorMsg}
+              </div>
+            )}
+
+            {type !== 'new' && (
+              <div className="bg-slate-50 p-4 rounded-xl border border-blue-100">
+                <label className="block text-sm font-bold text-slate-700 mb-2">対象者を選択してください</label>
+                <select className="w-full p-4 border rounded-lg font-bold bg-white" value={mid} onChange={e=>setMid(e.target.value)}>
+                  <option value="">-- 対象者を選択 --</option>
+                  {members.filter(m=>m.isActive).map(m=><option key={m.id} value={m.id}>{m.grade} | {m.name}</option>)}
+                </select>
+              </div>
+            )}
+            {(type === 'new' || mid) && (
+              <div className="space-y-6 animate-in slide-in-from-top-4">
+                {isLeave ? (
+                  <div className="bg-rose-50 p-6 rounded-2xl border border-rose-200 space-y-4">
+                    <h3 className="font-bold text-rose-700 border-b border-rose-200 pb-2">退会される選手: {f.name} ({f.grade})</h3>
+                    <div>
+                      <label className="block text-sm font-bold text-rose-600 mb-2">退会理由 (任意)</label>
+                      <textarea className="w-full border border-rose-200 rounded-xl p-4 bg-white" rows="3" value={f.leaveReason || ''} onChange={e=>setF({...f, leaveReason:e.target.value})} />
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-4">
+                      <h3 className="font-bold border-b pb-2 text-slate-700">選手基本情報</h3>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div><label className="block text-xs font-bold text-slate-500 mb-1">氏名 (子供の氏名)</label><input required className="w-full p-3 border rounded font-bold" value={f.name} onChange={e=>setF({...f, name:e.target.value})} /></div>
+                        <div><label className="block text-xs font-bold text-slate-500 mb-1">ふりがな</label><input required className="w-full p-3 border rounded" value={f.kana} onChange={e=>setF({...f, kana:e.target.value})} /></div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div><label className="block text-xs font-bold text-slate-500 mb-1">希望種目</label><input className="w-full p-3 border rounded placeholder-slate-300" placeholder="短距離・長距離" value={f.eventType} onChange={e=>setF({...f, eventType:e.target.value})} /></div>
+                        <div className="flex gap-2">
+                          <div className="flex-1"><label className="block text-xs font-bold text-slate-500 mb-1">生年月日</label><input type="date" required className="w-full p-3 border rounded text-sm" value={f.birthDate} onChange={e=>setF({...f, birthDate:e.target.value})} /></div>
+                          <div className="w-20"><label className="block text-xs font-bold text-slate-500 mb-1">年齢</label><input type="number" className="w-full p-3 border rounded text-center" placeholder="歳" value={f.age} onChange={e=>setF({...f, age:e.target.value})} /></div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="md:col-span-1"><label className="block text-xs font-bold text-slate-500 mb-1">学校名</label><input required className="w-full p-3 border rounded font-bold" value={f.schoolName} onChange={e=>setF({...f, schoolName:e.target.value})} /></div>
+                        <div><label className="block text-xs font-bold text-slate-500 mb-1">学年</label><select className="w-full p-3 border rounded" value={f.grade} onChange={e=>setF({...f, grade:e.target.value})}>{GRADES.map(g=><option key={g}>{g}</option>)}</select></div>
+                        <div><label className="block text-xs font-bold text-slate-500 mb-1">性別</label><select className="w-full p-3 border rounded" value={f.gender} onChange={e=>setF({...f, gender:e.target.value})}><option>男</option><option>女</option></select></div>
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-4">
+                      <h3 className="font-bold border-b pb-2 text-slate-700 flex items-center justify-between">
+                        保護者・連絡先
+                        <span className="text-[10px] text-rose-500 font-normal bg-rose-50 px-2 py-1 rounded">※少なくとも1名の連絡先を入力してください</span>
+                      </h3>
+                      
+                      <div className="space-y-3 bg-white p-4 rounded border">
+                        <div className="font-bold text-sm text-slate-600">保護者1 (父など)</div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <input placeholder="氏名" className="p-3 border rounded" value={f.parentFatherName} onChange={e=>setF({...f, parentFatherName:e.target.value})} />
+                          <input placeholder="携帯電話" className="p-3 border rounded font-mono" value={f.parentFatherPhone} onChange={e=>setF({...f, parentFatherPhone:e.target.value})} />
+                        </div>
+                        <input placeholder="メールアドレス" className="w-full p-3 border rounded" value={f.parentFatherEmail} onChange={e=>setF({...f, parentFatherEmail:e.target.value})} />
+                      </div>
+
+                      <div className="space-y-3 bg-white p-4 rounded border">
+                        <div className="font-bold text-sm text-slate-600">保護者2 (母など)</div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div><input placeholder="氏名" className="w-full p-3 border rounded bg-white" value={f.parentMotherName} onChange={e=>setF({...f, parentMotherName:e.target.value})} /></div>
+                          <div><input placeholder="携帯電話" className="w-full p-3 border rounded font-mono bg-white" value={f.parentMotherPhone} onChange={e=>setF({...f, parentMotherPhone:e.target.value})} /></div>
+                        </div>
+                        <input placeholder="メールアドレス" className="w-full p-3 border rounded bg-white" value={f.parentMotherEmail} onChange={e=>setF({...f, parentMotherEmail:e.target.value})} />
+                      </div>
+
+                      <div className="flex gap-2"><input placeholder="〒" className="w-24 p-3 border rounded" value={f.postalCode} onChange={e=>setF({...f, postalCode:e.target.value})} /><input placeholder="現住所" required className="flex-1 p-3 border rounded" value={f.address} onChange={e=>setF({...f, address:e.target.value})} /></div>
+                      <div className="grid grid-cols-2 gap-4"><input placeholder="自宅電話" className="p-3 border rounded" value={f.homePhone} onChange={e=>setF({...f, homePhone:e.target.value})} /><input placeholder="自宅FAX" className="p-3 border rounded" value={f.fax} onChange={e=>setF({...f, fax:e.target.value})} /></div>
+                    </div>
+                    
+                    <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 space-y-4">
+                      <h3 className="font-bold border-b pb-2 text-slate-700">健康・その他</h3>
+                      <div className="grid grid-cols-3 gap-3"><input placeholder="健康状態" className="p-3 border rounded" value={f.health} onChange={e=>setF({...f, health:e.target.value})} /><input placeholder="血液型" className="p-3 border rounded" value={f.bloodType} onChange={e=>setF({...f, bloodType:e.target.value})} /><input placeholder="身長(cm)" type="number" className="p-3 border rounded" value={f.height} onChange={e=>setF({...f, height:e.target.value})} /></div>
+                      <textarea placeholder="通達事項等 (アレルギー体質等)" className="w-full p-3 border rounded" rows="2" value={f.notes} onChange={e=>setF({...f, notes:e.target.value})} />
+                      <textarea placeholder="クラブチームへの要望" className="w-full p-3 border rounded" rows="2" value={f.requests} onChange={e=>setF({...f, requests:e.target.value})} />
+                      <textarea placeholder="クラブチームでの目標" className="w-full p-3 border rounded" rows="2" value={f.goals} onChange={e=>setF({...f, goals:e.target.value})} />
+                      <div>
+                        <label className="block text-xs font-bold text-slate-500 mb-1">スポーツ保険の加入区分</label>
+                        <select className="w-full p-3 border rounded bg-white" value={f.insurance} onChange={e=>setF({...f, insurance:e.target.value})}>
+                          <option>子供 (A1 AW)</option><option>大人 (A2C B)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                )}
+                <div className="text-xs text-slate-600 mb-4 bg-yellow-100 p-4 rounded-xl border border-yellow-300 leading-relaxed font-bold">
+                  ※入会と同時に会則に同意致します。データーはクラブ運営以外に漏洩させません。<br/>
+                  ※注意事項：ご自宅の電話番号(または携帯)と保護者の連絡用メールアドレスは必須でお願いします。
+                </div>
+                <button type="submit" className={`w-full py-5 rounded-xl font-bold text-lg shadow-lg text-white ${isLeave ? 'bg-rose-600 hover:bg-rose-700' : 'bg-blue-600 hover:bg-blue-700'}`}>この内容で申請を保存する</button>
+              </div>
+            )}
+          </form>
+        </div>
+      );
+    }
+
+    function PinInput({ onSuccess }) {
+      const [v, setV] = useState('');
+      return (
+        <div className="max-w-xs mx-auto mt-20 bg-white p-10 rounded-3xl shadow-lg border text-center">
+          <Lock className="w-12 h-12 mx-auto text-slate-300 mb-6" />
+          <h2 className="font-bold mb-6">パスコード</h2>
+          <input type="password" maxLength={4} className="w-full text-center text-4xl tracking-[0.5em] p-4 border-b-2 outline-none focus:border-slate-800" autoFocus value={v} onChange={e => {setV(e.target.value); if(e.target.value === ADMIN_PIN) onSuccess();}} />
+        </div>
+      );
+    }
+
+    function AdminAuthSelect({ officers, onSelect }) {
+      return (
+        <div className="max-w-md mx-auto mt-12 bg-white p-10 rounded-3xl shadow-lg border text-center">
+          <h2 className="font-bold mb-8">役員を選択</h2>
+          <div className="grid grid-cols-2 gap-4">{officers.map(o => <button key={o} onClick={() => onSelect(o)} className="p-4 border-2 rounded-xl font-bold hover:bg-slate-100 hover:border-slate-800 transition-all">{o}</button>)}</div>
+        </div>
+      );
+    }
+
+    function EntryForm({ members, tournaments, setView }) {
+      const [tid, setTid] = useState(tournaments[0]?.id || '');
+      const [mid, setMid] = useState('');
+      const [evs, setEvs] = useState([]);
+      const tour = tournaments.find(t=>t.id===tid);
+      const mem = members.find(m=>m.id===mid);
+      const [done, setDone] = useState(false);
+
+      useEffect(() => { setEvs([]); }, [tid]);
+
+      // ★追加: 選択した人が、大会の対象学年かどうかを判定
+      const isEligible = useMemo(() => {
+        if (!tour || !mem) return true;
+        if (!tour.targetGrades || tour.targetGrades.length === 0) return true; // 制限なし
+        return tour.targetGrades.includes(mem.grade);
+      }, [tour, mem]);
+
+      const eventList = useMemo(() => {
+        if (!tour) return [];
+        return (tour.events || []).map(ev => {
+          if (typeof ev === 'string') return { name: ev, fee: tour.eventFee || 0 };
+          return ev;
+        });
+      }, [tour]);
+
+      const handleToggleEvent = (ev) => {
+        if (evs.some(e => e.name === ev.name)) {
+          setEvs(evs.filter(e => e.name !== ev.name));
+        } else {
+          setEvs([...evs, ev]);
+        }
+      };
+
+      const totalFee = evs.reduce((sum, ev) => sum + Number(ev.fee), 0);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        await addDoc(getColRef('entries'), { 
+          tournamentId: tid, 
+          memberId: mid, 
+          name: mem.name, 
+          events: evs.map(e => e.name), 
+          fee: totalFee, 
+          isPaid: false, 
+          createdAt: Date.now() 
+        });
+        setDone(true);
+      };
+
+      if (done) return <div className="max-w-md mx-auto p-12 bg-white rounded-3xl shadow-lg border text-center"><CheckCircle2 className="mx-auto text-emerald-500 w-20 h-20 mb-6"/><h2 className="text-2xl font-bold mb-4">エントリー完了</h2><button onClick={()=>setView('portal')} className="w-full bg-slate-800 text-white font-bold py-4 rounded-xl mt-4">戻る</button></div>;
+
+      return (
+        <div className="max-w-xl mx-auto space-y-6">
+          <div className="flex items-center justify-between">
+             <h2 className="text-2xl font-bold flex items-center"><CalendarDays className="text-amber-500 mr-3" />大会・イベント参加</h2>
+             <button onClick={() => setView('portal')} className="text-sm text-slate-500 bg-white px-4 py-2 rounded-xl border shadow-sm">戻る</button>
+          </div>
+          <div className="bg-white p-8 rounded-3xl shadow-sm border space-y-6">
+            <select className="w-full p-4 border rounded-xl font-bold bg-slate-50" value={tid} onChange={e=>setTid(e.target.value)}>
+              {tournaments.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <select className="w-full p-4 border rounded-xl font-bold" value={mid} onChange={e=>setMid(e.target.value)}>
+              <option value="">-- 選手を選択 --</option>
+              {members.map(m=><option key={m.id} value={m.id}>{m.grade} | {m.name}</option>)}
+            </select>
+            
+            {tour && mid && (
+              <div className="space-y-6 animate-in fade-in">
+                {!isEligible ? (
+                   <div className="bg-rose-50 border border-rose-200 rounded-xl p-6 text-center text-rose-600 font-bold flex flex-col items-center">
+                     <AlertTriangle className="mb-2" size={32} />
+                     この大会・イベントは、あなたの学年 ({mem.grade}) は対象外です。
+                   </div>
+                ) : (
+                  <>
+                    <div className="font-bold text-slate-700">出場種目・項目を選択</div>
+                    <div className="flex flex-wrap gap-3">
+                      {eventList.map((ev, idx) => {
+                        const isSelected = evs.some(e => e.name === ev.name);
+                        return (
+                          <button key={idx} type="button" onClick={()=>handleToggleEvent(ev)} className={`px-5 py-3 rounded-2xl font-bold text-sm border-2 transition-all flex flex-col items-start ${isSelected ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-white text-slate-500 border-slate-200 hover:border-blue-300'}`}>
+                            <span>{ev.name}</span>
+                            <span className={`text-xs mt-1 ${isSelected ? 'text-blue-200' : 'text-slate-400'}`}>¥{Number(ev.fee).toLocaleString()}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    
+                    <div className="p-6 bg-slate-800 rounded-2xl text-white flex justify-between items-center shadow-lg">
+                      <div>
+                        <span className="text-xs text-slate-400 block mb-1">合計予定額</span>
+                        <span className="text-3xl font-bold text-amber-400">¥{totalFee.toLocaleString()}</span>
+                      </div>
+                      <button onClick={handleSubmit} disabled={evs.length===0} className={`px-8 py-4 rounded-xl font-bold transition-colors ${evs.length>0 ? 'bg-blue-500 hover:bg-blue-600' : 'bg-slate-700 text-slate-500 cursor-not-allowed'}`}>
+                        申し込む
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // --- 役員ダッシュボード ---
+    function AdminDashboard({ db, members, entries, tournaments, officers, adminName, onLogout, onPrint, apiKey, setApiKey }) {
+      const [tab, setTab] = useState('members');
+      const [confirmDialog, setConfirmDialog] = useState(null); 
+      
+      const [newTourName, setNewTourName] = useState('');
+      const [newTourEvents, setNewTourEvents] = useState([{ name: '', fee: '' }]);
+      
+      // ★ 追加: 大会・イベントの対象学年の状態（初期は全選択）
+      const [newTourGrades, setNewTourGrades] = useState([...GRADES]); 
+
+      const [filterGrade, setFilterGrade] = useState('ALL');
+      const [sortConfig, setSortConfig] = useState({ key: 'grade', direction: 'asc' });
+
+      const activeMembers = useMemo(() => members.filter(m => m.isActive), [members]);
+      const inactiveMembers = useMemo(() => members.filter(m => !m.isActive), [members]);
+
+      const handleSort = (key) => {
+        let direction = 'asc';
+        if (sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc';
+        setSortConfig({ key, direction });
+      };
+
+      const displayMembers = useMemo(() => {
+        let list = [...activeMembers];
+        if (filterGrade !== 'ALL') list = list.filter(m => m.grade === filterGrade);
+        list.sort((a, b) => {
+          if (sortConfig.key === 'grade') {
+            const aIdx = GRADES.indexOf(a.grade);
+            const bIdx = GRADES.indexOf(b.grade);
+            return sortConfig.direction === 'asc' ? aIdx - bIdx : bIdx - aIdx;
+          } else if (sortConfig.key === 'name') {
+            const aName = a.kana || a.name || '';
+            const bName = b.kana || b.name || '';
+            return sortConfig.direction === 'asc' ? aName.localeCompare(bName, 'ja') : bName.localeCompare(aName, 'ja');
+          }
+          return 0;
+        });
+        return list;
+      }, [activeMembers, filterGrade, sortConfig]);
+
+      const downloadCSV = () => {
+        const BOM = "\uFEFF";
+        let csv = "氏名,ふりがな,学年,性別,学校名,保護者父,携帯父,メール父,保護者母,携帯母,メール母,住所,健康,保険区分\n";
+        displayMembers.forEach(m => {
+          csv += `${m.name},${m.kana||''},${m.grade},${m.gender},${m.schoolName||''},${m.parentFatherName||''},${m.parentFatherPhone||''},${m.parentFatherEmail||''},${m.parentMotherName||''},${m.parentMotherPhone||''},${m.parentMotherEmail||''},${m.address||''},${m.health||''},${m.insurance||''}\n`;
+        });
+        const blob = new Blob([BOM + csv], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `安室RC名簿.csv`; a.click();
+      };
+
+      // ★ 追加: 大会のエントリーリスト（参加者リスト）のCSV出力
+      const downloadTournamentCSV = (t) => {
+        const BOM = "\uFEFF";
+        let csv = `${t.name}　参加者リスト,,,,\n`;
+        csv += `学年,名前,かな,性別,種目\n`;
+        
+        // この大会に紐づくエントリーを取得
+        const tEntries = entries.filter(e => e.tournamentId === t.id);
+        
+        // エントリーにメンバー情報(ふりがな、性別など)を結合
+        const entryDetails = tEntries.map(e => {
+          const m = members.find(x => x.id === e.memberId) || {};
+          return {
+            grade: m.grade || '',
+            name: e.name,
+            kana: m.kana || '',
+            gender: m.gender || '',
+            eventsText: e.events.join(' / ') // 複数種目は「/」で繋ぐ
+          };
+        });
+
+        // 学年順に並べ替え
+        entryDetails.sort((a, b) => GRADES.indexOf(a.grade) - GRADES.indexOf(b.grade));
+
+        entryDetails.forEach(row => {
+          csv += `${row.grade},${row.name},${row.kana},${row.gender},"${row.eventsText}"\n`;
+        });
+
+        const blob = new Blob([BOM + csv], { type: 'text/csv;charset=utf-8;' });
+        const a = document.createElement("a"); 
+        a.href = URL.createObjectURL(blob); 
+        a.download = `${t.name}_参加者リスト.csv`; 
+        a.click();
+      };
+
+      const requestApprove = (m, typeName) => {
+        setConfirmDialog({
+          message: `${m.name} 選手の「${typeName}」申請を確認済みにしますか？\n（確認者: ${adminName} 役員）`,
+          onConfirm: async () => {
+            try {
+              await updateDoc(getDocRef('members', m.id), { status: 'active', approvedBy: adminName, approvedAt: Date.now() });
+            } catch (err) {
+              setTimeout(() => setConfirmDialog({ message: `エラーが発生しました。\n${err.message}`, onConfirm: null, isInfo: true }), 300);
+            }
+          }
+        });
+      };
+
+      const requestApproveLeave = (m) => {
+        setConfirmDialog({
+          message: `${m.name} 選手の「退会」申請を確認済みにしますか？\n（確認者: ${adminName} 役員）`,
+          onConfirm: async () => {
+            try {
+              await updateDoc(getDocRef('members', m.id), { approvedBy: adminName, approvedAt: Date.now() });
+            } catch (err) {
+              setTimeout(() => setConfirmDialog({ message: `エラーが発生しました。\n${err.message}`, onConfirm: null, isInfo: true }), 300);
+            }
+          }
+        });
+      };
+
+      const requestDeleteMember = (m) => {
+        setConfirmDialog({
+          message: `選手「${m.name}」のデータを完全に削除しますか？\n※この操作は取り消せません。`,
+          onConfirm: async () => {
+            try {
+              if (!m || !m.id) throw new Error("対象のIDが見つかりません。画面を再読み込みしてください。");
+              await deleteDoc(getDocRef('members', m.id));
+              setTimeout(() => setConfirmDialog({ message: "削除が完了しました！", onConfirm: null, isInfo: true }), 300);
+            } catch (error) {
+              setTimeout(() => setConfirmDialog({ message: `削除に失敗しました。\n\n【エラー原因】\n${error.message}`, onConfirm: null, isInfo: true }), 300);
+            }
+          }
+        });
+      };
+
+      const requestDeleteTournament = (t) => {
+        setConfirmDialog({
+          message: `大会「${t.name}」を一覧から削除しますか？\n※エントリー履歴は消えません。`,
+          onConfirm: async () => {
+            try {
+              if (!t || !t.id) throw new Error("IDが見つかりません。");
+              await deleteDoc(getDocRef('tournaments', t.id));
+              setTimeout(() => setConfirmDialog({ message: "大会を削除しました。", onConfirm: null, isInfo: true }), 300);
+            } catch (error) {
+              setTimeout(() => setConfirmDialog({ message: `削除に失敗しました。\n\n【エラー原因】\n${error.message}`, onConfirm: null, isInfo: true }), 300);
+            }
+          }
+        });
+      };
+
+      const handleCreateTournament = async () => {
+        if(!newTourName.trim()) { setConfirmDialog({message:"大会・イベント名を入力してください", onConfirm:null, isInfo:true}); return; }
+        const validEvents = newTourEvents.filter(e => e.name.trim() !== '' && e.fee !== '');
+        if(validEvents.length === 0) { setConfirmDialog({message:"種目と金額を正しく入力してください", onConfirm:null, isInfo:true}); return; }
+        if(newTourGrades.length === 0) { setConfirmDialog({message:"対象学年を1つ以上選択してください", onConfirm:null, isInfo:true}); return; }
+        
+        try {
+          await addDoc(getColRef('tournaments'), {
+            name: newTourName.trim(),
+            events: validEvents.map(e => ({ name: e.name.trim(), fee: Number(e.fee) })),
+            targetGrades: newTourGrades, // ★対象学年を保存
+            createdAt: Date.now()
+          });
+          setNewTourName('');
+          setNewTourEvents([{name:'', fee:''}]);
+          setNewTourGrades([...GRADES]); // リセット
+          setConfirmDialog({message:"イベントを追加しました！", onConfirm:null, isInfo:true});
+        } catch(err) {
+          setConfirmDialog({message:`追加に失敗しました。\n\n${err.message}`, onConfirm:null, isInfo:true});
+        }
+      };
+
+      const requestUpgradeGrade = () => {
+        setConfirmDialog({
+          message: "全員の学年を上げ、集金をリセットします。\n本当によろしいですか？",
+          onConfirm: async () => {
+            try {
+              const promises = activeMembers.map(m => {
+                if (!m.id) return Promise.resolve();
+                let ng = m.grade;
+                switch(m.grade){case'1年':ng='2年';break;case'2年':ng='3年';break;case'3年':ng='4年';break;case'4年':ng='5年';break;case'5年':ng='6年';break;case'6年':ng='中学1年(OB/OG)';break;case'中学1年(OB/OG)':ng='中学2年(OB/OG)';break;case'中学2年(OB/OG)':ng='中学3年(OB/OG)';break;case'中学3年(OB/OG)':ng='高校生以上(OB/OG)';break;}
+                
+                return updateDoc(getDocRef('members', m.id), { 
+                  grade: ng, 
+                  status: 'active', 
+                  'payments.term1': false,
+                  'payments.term2': false,
+                  'payments.track': false,
+                  'payments.insurance': false,
+                  'paymentReceivers.term1': null,
+                  'paymentReceivers.term2': null,
+                  'paymentReceivers.track': null,
+                  'paymentReceivers.insurance': null
+                });
+              });
+              await Promise.all(promises);
+              setTimeout(() => setConfirmDialog({ message: "進級処理が完了しました。", onConfirm: null, isInfo: true }), 300);
+            } catch (error) {
+              setTimeout(() => setConfirmDialog({ message: `進級処理に失敗しました。\n\n【エラー原因】\n${error.message}`, onConfirm: null, isInfo: true }), 300);
+            }
+          }
+        });
+      };
+
+      return (
+        <div className="space-y-6 relative">
+          {confirmDialog && (
+            <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[150] p-4">
+              <div className="bg-white p-6 rounded-3xl max-w-sm w-full shadow-2xl animate-in zoom-in">
+                <h3 className="font-bold text-lg mb-6 whitespace-pre-wrap">{confirmDialog.message}</h3>
+                <div className="flex justify-end gap-3">
+                  {confirmDialog.isInfo ? (
+                    <button onClick={() => setConfirmDialog(null)} className="px-5 py-2.5 bg-blue-600 text-white rounded-xl font-bold w-full">OK</button>
+                  ) : (
+                    <>
+                      <button onClick={() => setConfirmDialog(null)} className="px-5 py-2.5 bg-slate-200 text-slate-700 rounded-xl font-bold hover:bg-slate-300 transition-colors">キャンセル</button>
+                      <button onClick={() => { confirmDialog.onConfirm(); setConfirmDialog(null); }} className="px-5 py-2.5 bg-rose-600 text-white rounded-xl font-bold hover:bg-rose-700 transition-colors">実行する</button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex bg-white p-1 rounded-2xl shadow-sm border no-print overflow-x-auto gap-1">
+            {[{id:'members',label:'名簿',icon:Users},{id:'money',label:'会計',icon:Banknote},{id:'tour',label:'大会',icon:CalendarDays},{id:'set',label:'設定',icon:Settings}].map(t => (
+              <button key={t.id} onClick={() => setTab(t.id)} className={`flex-1 min-w-[80px] py-3 rounded-xl text-sm font-bold transition-all flex items-center justify-center ${tab === t.id ? 'bg-slate-800 text-white shadow' : 'text-slate-500'}`}>
+                <t.icon size={16} className="mr-2" />{t.label}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'members' && (
+            <div className="space-y-6 animate-in fade-in">
+              <div className="bg-white rounded-3xl shadow-sm border p-6">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                  <h2 className="font-bold text-xl border-l-4 border-emerald-500 pl-3">在籍名簿 ({displayMembers.length}名)</h2>
+                  <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+                    <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 flex-1 sm:flex-none">
+                      <Filter size={16} className="text-slate-400 mr-2" />
+                      <select value={filterGrade} onChange={e => setFilterGrade(e.target.value)} className="bg-transparent font-bold text-sm text-slate-700 outline-none w-full cursor-pointer appearance-none">
+                        <option value="ALL">すべての学年を表示</option>
+                        {GRADES.map(g => <option key={g} value={g}>{g}</option>)}
+                      </select>
+                    </div>
+                    <button onClick={downloadCSV} className="text-xs bg-slate-100 px-4 py-2 rounded-xl font-bold hover:bg-slate-200 flex items-center justify-center flex-1 sm:flex-none transition-colors">
+                      <Download size={14} className="mr-1"/>CSV出力
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm whitespace-nowrap border-collapse">
+                    <thead className="bg-slate-50 border-y select-none">
+                      <tr>
+                        <th className="p-3 cursor-pointer hover:bg-slate-200 transition-colors group" onClick={() => handleSort('name')}>
+                          <div className="flex items-center text-slate-600">
+                            氏名 
+                            <ArrowUpDown size={12} className={`ml-1 transition-opacity ${sortConfig.key === 'name' ? 'text-emerald-500 opacity-100' : 'text-slate-300 opacity-0 group-hover:opacity-100'}`} />
+                          </div>
+                        </th>
+                        <th className="p-3 cursor-pointer hover:bg-slate-200 transition-colors group text-center" onClick={() => handleSort('grade')}>
+                          <div className="flex items-center justify-center text-slate-600">
+                            学年 
+                            <ArrowUpDown size={12} className={`ml-1 transition-opacity ${sortConfig.key === 'grade' ? 'text-emerald-500 opacity-100' : 'text-slate-300 opacity-0 group-hover:opacity-100'}`} />
+                          </div>
+                        </th>
+                        <th className="p-3 text-slate-600">代表連絡先</th>
+                        <th className="p-3 text-center text-slate-600">受付状況</th>
+                        <th className="p-3 text-center text-slate-600">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {displayMembers.map(m => (
+                        <tr key={m.id} className={`hover:bg-slate-50 ${m.status==='new'?'bg-emerald-50/50': m.status==='update'?'bg-blue-50/50':''}`}>
+                          <td className="p-3 font-bold"><div className="text-[10px] text-slate-400 font-normal">{m.kana}</div>{m.name}</td>
+                          <td className="p-3 text-center"><span className="bg-slate-100 px-2 py-1 rounded-full text-xs font-bold">{m.grade}</span></td>
+                          <td className="p-3 font-mono text-xs">{m.parentMotherPhone || m.parentFatherPhone || '-'}</td>
+                          
+                          <td className="p-3 text-center">
+                            {m.status === 'new' ? (
+                              <button onClick={() => requestApprove(m, '入会')} className="bg-emerald-500 text-white px-2 py-1.5 rounded-lg text-[10px] font-bold shadow hover:bg-emerald-600 w-16 leading-tight">入会<br/>未確認</button>
+                            ) : m.status === 'update' ? (
+                              <button onClick={() => requestApprove(m, '更新')} className="bg-blue-500 text-white px-2 py-1.5 rounded-lg text-[10px] font-bold shadow hover:bg-blue-600 w-16 leading-tight">更新<br/>未確認</button>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-1 rounded border border-slate-200 whitespace-nowrap">{m.approvedBy ? `${m.approvedBy} 確認` : '確認済'}</span>
+                            )}
+                          </td>
+
+                          <td className="p-3 text-center">
+                            <div className="flex justify-center items-center gap-2">
+                              <button onClick={() => onPrint(m)} className="text-slate-400 hover:text-blue-600 p-2" title="印刷"><Printer size={18}/></button>
+                              <button onClick={() => requestDeleteMember(m)} className="text-slate-400 hover:text-rose-600 p-2" title="削除"><Trash2 size={18}/></button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {displayMembers.length === 0 && (
+                        <tr><td colSpan="5" className="p-8 text-center text-slate-400 font-bold">該当する選手はいません</td></tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              
+              {inactiveMembers.length > 0 && (
+                <div className="bg-slate-100 rounded-3xl border border-slate-200 p-6 no-print">
+                  <h2 className="font-bold text-slate-500 mb-4 flex items-center"><LogOut size={16} className="mr-2"/>退会者一覧 ({inactiveMembers.length}名)</h2>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm whitespace-nowrap opacity-75">
+                      <thead><tr className="border-b border-slate-300"><th className="pb-2">氏名</th><th className="pb-2">退会理由</th><th className="pb-2 text-center">受付状況</th><th className="pb-2 text-center">操作</th></tr></thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {inactiveMembers.map(m => (
+                          <tr key={m.id}>
+                            <td className="py-3 font-bold">{m.name}</td>
+                            <td className="py-3 text-xs truncate max-w-[200px]">{m.leaveReason || '-'}</td>
+                            
+                            <td className="py-3 text-center">
+                              {!m.approvedBy ? (
+                                <button onClick={() => requestApproveLeave(m)} className="bg-rose-500 text-white px-2 py-1.5 rounded-lg text-[10px] font-bold shadow hover:bg-rose-600 w-16 leading-tight">退会<br/>未確認</button>
+                              ) : (
+                                <span className="text-[10px] text-slate-500 bg-slate-200 border border-slate-300 px-2 py-1 rounded whitespace-nowrap">{m.approvedBy} 確認</span>
+                              )}
+                            </td>
+
+                            <td className="py-3 text-center">
+                              <div className="flex justify-center gap-2">
+                                <button onClick={() => onPrint(m)} className="text-slate-400 hover:text-slate-700 p-2" title="退会届を印刷"><Printer size={16}/></button>
+                                <button onClick={() => requestDeleteMember(m)} className="text-slate-400 hover:text-rose-600 p-2" title="完全削除"><Trash2 size={16}/></button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'money' && (
+            <div className="bg-white rounded-3xl border p-6">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+                <h2 className="font-bold text-xl border-l-4 border-blue-500 pl-3">集金チェック</h2>
+                <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 w-full sm:w-auto">
+                  <Filter size={16} className="text-slate-400 mr-2" />
+                  <select value={filterGrade} onChange={e => setFilterGrade(e.target.value)} className="bg-transparent font-bold text-sm text-slate-700 outline-none w-full cursor-pointer appearance-none">
+                    <option value="ALL">すべての学年を表示</option>
+                    {GRADES.map(g => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead className="bg-slate-50 sticky top-0 z-10 select-none">
+                    <tr>
+                      <th className="p-3 border cursor-pointer hover:bg-slate-200 transition-colors group" onClick={() => handleSort('name')}>
+                        <div className="flex items-center justify-between text-slate-600">
+                          氏名 <ArrowUpDown size={12} className={`transition-opacity ${sortConfig.key === 'name' ? 'text-blue-500 opacity-100' : 'text-slate-300 opacity-0 group-hover:opacity-100'}`} />
+                        </div>
+                      </th>
+                      {['入会','前期','後期','競技','保険'].map(h=><th key={h} className="p-2 border text-center text-slate-600">{h}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {displayMembers.filter(m=>!m.grade.includes('OB')).map(m => (
+                      <tr key={m.id}>
+                        <td className="p-3 border font-bold">{m.name}<div className="text-[9px] font-normal text-slate-400">{m.grade}</div></td>
+                        {['entrance','term1','term2','track','insurance'].map(f => (
+                          <td key={f} className="p-1 border text-center">
+                            <button onClick={async () => {
+                              try {
+                                if(!m.id) throw new Error("IDがありません。再読み込みしてください。");
+                                const isPaid = !m.payments?.[f];
+                                await updateDoc(getDocRef('members', m.id), {
+                                  [`payments.${f}`]: isPaid,
+                                  [`paymentReceivers.${f}`]: isPaid ? adminName : null
+                                });
+                              } catch(e) {
+                                setConfirmDialog({ message: `変更に失敗しました。\n\n【エラー原因】\n${e.message}`, onConfirm: null, isInfo: true });
+                              }
+                            }} className={`w-full max-w-[50px] mx-auto py-1 rounded-lg font-bold transition-all text-[10px] flex flex-col items-center justify-center leading-tight shadow-sm border ${m.payments?.[f] ? 'bg-blue-600 text-white border-blue-700' : 'bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100'}`}>
+                              <span className="text-[12px] mb-0.5">{m.payments?.[f] ? '済' : '未'}</span>
+                              {m.payments?.[f] && (
+                                <span className="text-[8px] font-normal opacity-90 truncate w-full text-center px-0.5">{m.paymentReceivers?.[f] || '受領'}</span>
+                              )}
+                            </button>
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    {displayMembers.filter(m=>!m.grade.includes('OB')).length === 0 && (
+                      <tr><td colSpan="6" className="p-8 text-center text-slate-400 font-bold">該当する選手はいません</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {tab === 'tour' && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in">
+              <div className="lg:col-span-2 space-y-4">
+                {tournaments.length === 0 ? <div className="p-12 text-center text-slate-400 bg-white rounded-3xl border border-dashed font-bold">現在、登録されている大会・イベントはありません</div> : tournaments.map(t => (
+                  <div key={t.id} className="bg-white p-6 rounded-3xl border shadow-sm">
+                    <div className="flex justify-between items-start mb-6">
+                      <div>
+                        <h3 className="font-bold text-xl text-slate-800">{t.name}</h3>
+                        
+                        {/* ★追加: 対象学年の表示バッジ */}
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {(!t.targetGrades || t.targetGrades.length === GRADES.length) ? (
+                            <span className="text-[10px] bg-blue-50 text-blue-600 border border-blue-200 px-2 py-0.5 rounded">全学年対象</span>
+                          ) : (
+                            t.targetGrades.map(g => <span key={g} className="text-[10px] bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded">{g}</span>)
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 mt-3">
+                          {(t.events || []).map((ev, idx) => {
+                            const isOld = typeof ev === 'string'; 
+                            const name = isOld ? ev : ev.name;
+                            const fee = isOld ? t.eventFee : ev.fee;
+                            return (
+                              <span key={idx} className="text-xs bg-slate-50 border border-slate-200 text-slate-600 px-3 py-1.5 rounded-lg shadow-sm flex items-center gap-2">
+                                <span className="font-bold">{name}</span>
+                                <span className="text-slate-400">¥{Number(fee).toLocaleString()}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        {/* ★追加: CSV出力ボタン */}
+                        <button onClick={() => downloadTournamentCSV(t)} className="text-xs bg-emerald-50 text-emerald-600 border border-emerald-200 hover:bg-emerald-100 font-bold px-3 py-2 rounded-xl flex items-center shadow-sm transition-colors">
+                          <Download size={14} className="mr-1" /> リスト出力
+                        </button>
+                        <button onClick={() => requestDeleteTournament(t)} className="text-slate-300 hover:text-rose-500 p-2 bg-slate-50 rounded-full"><Trash2 size={18}/></button>
+                      </div>
+                    </div>
+                    
+                    <div className="bg-slate-50 p-4 rounded-2xl space-y-2">
+                      {entries.filter(e => e.tournamentId === t.id).map(e => (
+                        <div key={e.id} className="flex justify-between items-center text-xs border-b border-slate-200 pb-3 mb-3 last:border-0 last:pb-0 last:mb-0">
+                          <div>
+                            <span className="font-bold text-sm text-slate-700">{e.name}</span>
+                            <span className="font-normal text-slate-500 block mt-1.5 leading-relaxed">
+                              {e.events.map((evName, idx) => (
+                                <span key={idx} className="inline-block bg-white border border-slate-200 rounded px-2 py-0.5 mr-1 mb-1 shadow-sm">{evName}</span>
+                              ))}
+                              <span className="font-bold text-amber-600 ml-2 inline-block">¥{(e.fee || 0).toLocaleString()}</span>
+                            </span>
+                          </div>
+                          <button onClick={()=>updateDoc(getDocRef('entries', e.id),{isPaid:!e.isPaid,receivedBy:!e.isPaid?adminName:''})} className={`px-4 py-2.5 rounded-xl font-bold shadow-sm whitespace-nowrap transition-colors ${e.isPaid ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' : 'bg-white border border-slate-300 text-slate-400 hover:bg-slate-100'}`}>
+                            {e.isPaid ? `${e.receivedBy}受領` : '未入金'}
+                          </button>
+                        </div>
+                      ))}
+                      {entries.filter(e => e.tournamentId === t.id).length === 0 && (
+                         <div className="text-center text-slate-400 py-4 text-xs font-bold">まだエントリーはありません</div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              
+              <div className="bg-slate-800 text-white p-6 rounded-3xl h-fit sticky top-24 shadow-lg">
+                <h3 className="font-bold mb-5 text-sm flex items-center"><Trophy size={18} className="text-amber-400 mr-2"/>大会・イベントの追加</h3>
+                <div className="space-y-5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 mb-1.5 ml-1">名称</label>
+                    <input value={newTourName} onChange={e=>setNewTourName(e.target.value)} placeholder="例: 姫路市記録会 / 合宿" className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3.5 text-sm text-white focus:outline-none focus:border-blue-500 font-bold" />
+                  </div>
+
+                  {/* ★追加: 対象学年チェックボックス */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 mb-2 ml-1">対象学年</label>
+                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-4">
+                      <div className="flex justify-between mb-3 border-b border-slate-700 pb-2">
+                         <button onClick={()=>setNewTourGrades([...GRADES])} className="text-[10px] text-blue-400 font-bold hover:underline">すべて選択</button>
+                         <button onClick={()=>setNewTourGrades([])} className="text-[10px] text-slate-500 font-bold hover:underline">すべて解除</button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {GRADES.map(g => (
+                          <label key={g} className="flex items-center space-x-2 text-xs cursor-pointer">
+                            <input type="checkbox" checked={newTourGrades.includes(g)} onChange={(e) => {
+                              if(e.target.checked) setNewTourGrades([...newTourGrades, g]);
+                              else setNewTourGrades(newTourGrades.filter(x => x !== g));
+                            }} className="rounded bg-slate-800 border-slate-600 text-blue-500 focus:ring-blue-500" />
+                            <span className={newTourGrades.includes(g) ? 'text-white' : 'text-slate-500'}>{g}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  <div>
+                    <label className="block text-xs font-bold text-slate-400 mb-2 ml-1">種目と参加費</label>
+                    <div className="space-y-2">
+                      {newTourEvents.map((ev, idx) => (
+                        <div key={idx} className="flex gap-2 relative group items-center">
+                          <input value={ev.name} onChange={e=>{const newEvs=[...newTourEvents]; newEvs[idx].name=e.target.value; setNewTourEvents(newEvs);}} placeholder="種目/項目 (例: 100m, 参加費)" className="flex-1 bg-slate-900 border border-slate-700 rounded-xl p-3.5 text-sm text-white focus:outline-none focus:border-blue-500 min-w-0" />
+                          <div className="relative w-28 shrink-0">
+                            <input type="number" value={ev.fee} onChange={e=>{const newEvs=[...newTourEvents]; newEvs[idx].fee=e.target.value; setNewTourEvents(newEvs);}} placeholder="金額" className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3.5 pr-6 text-sm text-white text-right focus:outline-none focus:border-blue-500" />
+                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">円</span>
+                          </div>
+                          <div className="w-8 shrink-0 flex justify-center">
+                            {newTourEvents.length > 1 && (
+                              <button onClick={()=>setNewTourEvents(newTourEvents.filter((_, i)=>i!==idx))} className="text-slate-500 hover:text-rose-400 p-1 bg-slate-800 rounded-full"><X size={18}/></button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <button onClick={()=>setNewTourEvents([...newTourEvents, {name:'', fee:''}])} className="text-xs text-blue-300 font-bold p-3.5 hover:bg-slate-700 rounded-xl w-full text-center mt-3 border border-dashed border-slate-600 transition-colors">＋ 種目を追加する</button>
+                  </div>
+                  <button onClick={handleCreateTournament} className="w-full bg-amber-500 text-slate-900 font-bold py-4 rounded-xl mt-6 shadow-lg hover:bg-amber-400 transition-colors">このイベントを登録する</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'set' && (
+            <div className="max-w-xl mx-auto space-y-6 animate-in fade-in">
+              <div className="bg-white p-8 rounded-3xl border shadow-sm">
+                <h3 className="font-bold mb-4 flex items-center"><Users size={18} className="mr-2 text-slate-400"/>役員名</h3>
+                <textarea className="w-full border rounded-xl p-4 text-sm font-bold bg-slate-50" rows="2" defaultValue={(officers || []).join(', ')} onBlur={(e) => setDoc(getDocRef('settings', 'officers'), {names: e.target.value.split(',').map(s=>s.trim()).filter(s=>s)})} />
+              </div>
+              <div className="bg-white p-8 rounded-3xl border shadow-sm">
+                <h3 className="font-bold mb-4 flex items-center"><Camera size={18} className="mr-2 text-emerald-500"/>AIスキャン APIキー</h3>
+                <input type="password" placeholder="AIza..." className="w-full border rounded-xl p-4 font-mono text-xs bg-slate-50" value={apiKey} onChange={e => {setApiKey(e.target.value); safeSetStorage('amuro_gemini_key', e.target.value);}} />
+              </div>
+              <div className="bg-rose-50 p-8 rounded-3xl border border-rose-100">
+                <h3 className="font-bold text-rose-800 mb-4"><GraduationCap size={18} className="inline mr-2"/>年度更新 (進級)</h3>
+                <button onClick={requestUpgradeGrade} className="w-full bg-rose-600 text-white font-bold py-4 rounded-xl shadow hover:bg-rose-700 transition-colors">一括進級処理を実行</button>
+              </div>
+              <button onClick={onLogout} className="w-full py-4 text-slate-400 text-sm font-bold underline">ログアウト</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // --- 印刷用テンプレート (PDFレイアウトの完全再現・印刷ズレ防止版) ---
+    function PrintTemplate({ member, onClose }) {
+      const d = new Date().toLocaleDateString('ja-JP');
+      return (
+        <div className="fixed inset-0 bg-slate-900/90 z-[100] flex justify-center py-4 overflow-y-auto no-print:py-2 print:p-0 print:block print:bg-white print:overflow-visible">
+          {/* ★修正: 印刷時にA4サイズにピタッと収まるようにbox-borderと明示的な幅/高さを指定 */}
+          <div id="print-root" className="bg-white w-[210mm] min-h-[297mm] p-12 shadow-2xl relative text-black text-[13px] font-sans mx-auto box-border print:w-full print:h-full print:shadow-none print:p-0">
+            <div className="no-print absolute top-4 right-4 flex gap-2">
+              <button onClick={() => window.print()} className="bg-emerald-600 text-white px-6 py-2 rounded-xl font-bold shadow-lg flex items-center"><Printer size={16} className="mr-2"/>印刷</button>
+              <button onClick={onClose} className="bg-slate-200 px-6 py-2 rounded-xl text-slate-700 font-bold">閉じる</button>
+            </div>
+            
+            <div className="text-right text-[11px] mb-1">※2026年度</div>
+            <div className="font-bold text-[14px] mb-4">あむろ ランニングクラブ</div>
+            
+            <div className="flex justify-between items-end mb-4 border-b-2 border-black pb-2">
+              <h1 className="text-[26px] font-bold tracking-[0.2em]">安室RC 入会・更新書</h1>
+              <div className="text-right text-[12px] font-bold">
+                <div className="mb-1">新規・更新・退会 (どれかに○)</div>
+                <div>提出日 西暦 <span className="underline underline-offset-4">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;{d}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span></div>
+              </div>
+            </div>
+            
+            <table className="w-full border-collapse border-[1.5px] border-black mb-4 table-fixed break-words">
+              <tbody>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm w-[20%]">ふりがな<br/>氏名</td>
+                  <td className="border border-black p-2 w-[35%]">
+                    <div className="text-[10px] mb-1">{member.kana}</div>
+                    <div className="text-xl font-bold">{member.name}</div>
+                  </td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm w-[15%]">希望種目</td>
+                  <td className="border border-black p-2 w-[30%] font-bold text-xs text-center">
+                    <div className="mb-1 text-[10px] font-normal text-left">どちらかに○</div>
+                    {member.eventType || '短距離 ・ 長距離'}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">子供の氏名<br/><br/>生年月日</td>
+                  <td className="border border-black p-2 font-bold align-bottom">
+                    <div className="text-lg mb-2">{member.name}</div>
+                    <div className="text-sm">{member.birthDate || '　　年　　月　　日'}</div>
+                  </td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm align-bottom">年齢</td>
+                  <td className="border border-black p-2 font-bold align-bottom text-right pr-4">
+                    {member.age || '　　'} 歳
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">学校(学年)<br/><span className="text-[10px] font-normal">※2026年度の学年を記入下さい。<br/>(　年)</span></td>
+                  <td className="border border-black p-2 font-bold text-sm align-top">{member.schoolName} ({member.grade})</td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">性別</td>
+                  <td className="border border-black p-2 font-bold text-center">
+                    <div className="flex justify-center items-center h-full">
+                       <span className={member.gender === '男' ? 'border border-black rounded-full px-2 py-1' : 'px-2 py-1'}>男</span>
+                       <span className="mx-2"></span>
+                       <span className={member.gender === '女' ? 'border border-black rounded-full px-2 py-1' : 'px-2 py-1'}>女</span>
+                    </div>
+                  </td>
+                </tr>
+                
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">保護者1<br/>(父など)<br/><br/>メールアドレス</td>
+                  <td className="border border-black p-2 font-bold align-top">
+                    <div className="mb-2">氏名：{member.parentFatherName}</div>
+                    <div className="text-[11px] font-normal">{member.parentFatherEmail}</div>
+                  </td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm align-top">携帯電話</td>
+                  <td className="border border-black p-2 font-bold font-mono text-lg align-top">{member.parentFatherPhone}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">保護者2<br/>(母など)<br/><br/>メールアドレス</td>
+                  <td className="border border-black p-2 font-bold align-top">
+                    <div className="mb-2">氏名：{member.parentMotherName}</div>
+                    <div className="text-[11px] font-normal">{member.parentMotherEmail}</div>
+                  </td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm align-top">携帯電話</td>
+                  <td className="border border-black p-2 font-bold font-mono text-lg align-top">{member.parentMotherPhone}</td>
+                </tr>
+
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">〒</td>
+                  <td colSpan="3" className="border border-black p-2 font-bold">{member.postalCode}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">現住所</td>
+                  <td colSpan="3" className="border border-black p-2 font-bold whitespace-pre-wrap">{member.address}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">自宅電話</td>
+                  <td className="border border-black p-2 font-bold font-mono">{member.homePhone}</td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">自宅FAX</td>
+                  <td className="border border-black p-2 font-bold font-mono">{member.fax}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">健康状態<br/><span className="text-[11px] font-normal">(血液型 {member.bloodType} )</span></td>
+                  <td className="border border-black p-2 font-bold">{member.health}</td>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center font-bold text-sm">身長</td>
+                  <td className="border border-black p-2 font-bold text-right pr-4">{member.height ? member.height + ' cm' : '　　cm'}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center w-[20%] font-bold text-sm">通達事項等<br/><span className="text-[10px] font-normal">(アレルギー体質等)</span></td>
+                  <td colSpan="3" className="border border-black p-2 min-h-[30px] font-bold text-sm whitespace-pre-wrap">{member.notes}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center w-[20%] font-bold text-sm">クラブチーム<br/>への要望</td>
+                  <td colSpan="3" className="border border-black p-2 min-h-[30px] font-bold text-sm whitespace-pre-wrap">{member.requests}</td>
+                </tr>
+                <tr>
+                  <td className="border border-black print-bg-gray bg-gray-100 p-2 text-center w-[20%] font-bold text-sm">クラブチーム<br/>での目標</td>
+                  <td colSpan="3" className="border border-black p-2 min-h-[30px] font-bold text-sm whitespace-pre-wrap">{member.goals}</td>
+                </tr>
+              </tbody>
+            </table>
+            
+            <div className="font-bold text-sm mb-4 border border-black p-2">
+               スポーツ保険の加入区分 <span className="ml-4 mr-2">子供</span> {member.insurance?.includes('子供') ? '○' : '　'} A1 AW <span className="ml-8 mr-2">大人</span> {member.insurance?.includes('大人') ? '○' : '　'} A2C B
+            </div>
+            
+            <div className="flex justify-between items-end mt-4">
+              <div className="text-[12px] leading-relaxed">
+                <span className="font-bold text-[14px]">※入会と同時に会則に同意致します。</span><br/><br/>
+                ※上記データーはこの会の運営に関する以外、外部に漏洩させないことをお約束致します。<br/><br/>
+                受付日 西暦 　　　年 　　月 　　日<br/><br/>
+                注意事項: ご連絡用の電話番号(または携帯)と保護者のメールアドレスは必須でお願いします。<br/>
+                　　　　: スポーツ保険加入区分は別紙『スポーツ安全保険』のしおりを熟読下さい。
+              </div>
+              <table className="border-collapse border-[1.5px] border-black w-48 text-center text-sm">
+                <tbody>
+                  <tr>
+                    <td className="border border-black p-1 w-1/2">氏名</td>
+                    <td className="border border-black print-bg-gray bg-gray-100 p-1 w-1/2">受付者</td>
+                  </tr>
+                  <tr>
+                    <td className="border border-black h-16"></td>
+                    <td className="border border-black h-16"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
